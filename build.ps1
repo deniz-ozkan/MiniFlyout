@@ -1,0 +1,26 @@
+﻿# MiniFlyout'u Windows'ta yerlesik gelen C# derleyicisiyle derler. Ek kurulum gerekmez.
+$ErrorActionPreference = 'Stop'
+$fw  = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+$md  = "$env:WINDIR\System32\WinMetadata"
+$gac = "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL"
+
+function Find-Facade([string]$name) {
+    (Get-ChildItem "$gac\$name" -Recurse -Filter "$name.dll" | Select-Object -First 1).FullName
+}
+
+$refs = @(
+    "System.dll", "System.Drawing.dll", "System.Windows.Forms.dll", "System.Xaml.dll",
+    "$fw\WPF\PresentationCore.dll", "$fw\WPF\WindowsBase.dll",
+    "$fw\System.Runtime.WindowsRuntime.dll",
+    (Find-Facade "System.Runtime"),
+    (Find-Facade "System.Threading.Tasks"),
+    (Find-Facade "System.Runtime.InteropServices.WindowsRuntime"),
+    "$md\Windows.Foundation.winmd", "$md\Windows.Media.winmd", "$md\Windows.Storage.winmd"
+) | Where-Object { $_ } | ForEach-Object { "/r:$_" }
+
+Push-Location $PSScriptRoot
+try {
+    & "$fw\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu /out:MiniFlyout.exe @refs MiniFlyout.cs
+    if ($LASTEXITCODE -ne 0) { throw "Derleme basarisiz" }
+    "Derlendi: $PSScriptRoot\MiniFlyout.exe"
+} finally { Pop-Location }
