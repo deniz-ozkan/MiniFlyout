@@ -21,6 +21,6 @@ $refs = @(
 Push-Location $PSScriptRoot
 try {
     & "$fw\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu /out:MiniFlyout.exe @refs MiniFlyout.cs
-    if ($LASTEXITCODE -ne 0) { throw "Derleme basarisiz" }
-    "Derlendi: $PSScriptRoot\MiniFlyout.exe"
+    if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+    "Built: $PSScriptRoot\MiniFlyout.exe"
 } finally { Pop-Location }

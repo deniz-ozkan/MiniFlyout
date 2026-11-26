@@ -144,7 +144,7 @@ namespace MiniFlyout
 
         string ShownTitle()
         {
-            return session == null ? "Medya çalmıyor" : (title.Length > 0 ? title : "Bilinmeyen parça");
+            return session == null ? "Nothing playing" : (title.Length > 0 ? title : "Unknown track");
         }
 
         int MeasureW(string text)
@@ -224,22 +224,22 @@ namespace MiniFlyout
         {
             tray.Icon = MakeTrayIcon(iconFamily);
             tray.Text = AppName;
-            miTrack = new MenuItem("Şarkı değişince göster", delegate
+            miTrack = new MenuItem("Show on track change", delegate
             {
                 showOnTrackChange = !showOnTrackChange;
                 miTrack.Checked = showOnTrackChange;
                 WriteSetting("ShowOnTrackChange", showOnTrackChange ? 1 : 0);
             });
             miTrack.Checked = showOnTrackChange;
-            miStartup = new MenuItem("Windows ile başlat", delegate { ToggleStartup(); });
+            miStartup = new MenuItem("Start with Windows", delegate { ToggleStartup(); });
             miStartup.Checked = IsStartupEnabled();
             tray.ContextMenu = new ContextMenu(new[]
             {
-                new MenuItem("Göster", delegate { ShowFlyout(true); }),
+                new MenuItem("Show", delegate { ShowFlyout(true); }),
                 miTrack,
                 miStartup,
                 new MenuItem("-"),
-                new MenuItem("Çıkış", delegate { ExitApp(); })
+                new MenuItem("Exit", delegate { ExitApp(); })
             });
             tray.MouseClick += (o, e) => { if (e.Button == MouseButtons.Left) ShowFlyout(true); };
             tray.Visible = true;
@@ -263,7 +263,7 @@ namespace MiniFlyout
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
                     g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                    g.DrawString("", f, br, new RectangleF(0, 0, sz, sz), sf);
+                    g.DrawString(((char)0xE8D6).ToString(), f, br, new RectangleF(0, 0, sz, sz), sf);
                 }
                 return Icon.FromHandle(b.GetHicon());
             }
@@ -354,7 +354,7 @@ namespace MiniFlyout
             }
             catch (Exception ex)
             {
-                tray.ShowBalloonTip(5000, AppName, "Medya oturumlarına erişilemedi: " + ex.Message, ToolTipIcon.Error);
+                tray.ShowBalloonTip(5000, AppName, "Could not access media sessions: " + ex.Message, ToolTipIcon.Error);
             }
         }
 
@@ -764,7 +764,7 @@ namespace MiniFlyout
                 try
                 {
                     if (st == Windows.Foundation.AsyncStatus.Completed) tcs.TrySetResult(o.GetResults());
-                    else if (st == Windows.Foundation.AsyncStatus.Error) tcs.TrySetException(o.ErrorCode ?? new Exception("WinRT hata"));
+                    else if (st == Windows.Foundation.AsyncStatus.Error) tcs.TrySetException(o.ErrorCode ?? new Exception("WinRT error"));
                     else tcs.TrySetCanceled();
                 }
                 catch (Exception ex) { tcs.TrySetException(ex); }
