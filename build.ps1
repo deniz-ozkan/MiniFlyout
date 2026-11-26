@@ -1,4 +1,4 @@
-﻿# MiniFlyout'u Windows'ta yerlesik gelen C# derleyicisiyle derler. Ek kurulum gerekmez.
+﻿# Builds MiniFlyout with the C# compiler that ships with Windows. Nothing else needs to be installed.
 $ErrorActionPreference = 'Stop'
 $fw  = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $md  = "$env:WINDIR\System32\WinMetadata"

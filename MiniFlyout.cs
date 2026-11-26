@@ -1,5 +1,5 @@
-// MiniFlyout - Windows ses gostergesinin yaninda duran hafif medya kutusu.
-// Windows'ta yerlesik gelen .NET Framework 4.x C# derleyicisiyle derlenir (C# 5 sozdizimi).
+// MiniFlyout - a lightweight media flyout that sits next to the Windows volume indicator.
+// Builds with the .NET Framework 4.x C# compiler that ships with Windows (C# 5 syntax).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -27,7 +27,7 @@ namespace MiniFlyout
             {
                 if (!created)
                 {
-                    // Zaten calisiyor: tekrar acilinca mevcut pencereyi goster
+                    // Already running: launching again shows the existing flyout
                     IntPtr w = Native.FindWindow(null, FlyoutForm.WindowTitle);
                     if (w != IntPtr.Zero) Native.PostMessage(w, FlyoutForm.WM_SHOWFLYOUT, IntPtr.Zero, IntPtr.Zero);
                     return;
@@ -50,30 +50,30 @@ namespace MiniFlyout
         public const int WM_SHOWFLYOUT = 0x8001; // WM_APP + 1
         public const string WindowTitle = "MiniFlyout.FlyoutWindow";
 
-        // Windows 11 ses gostergesi (100% olcekte ekranda olculdu)
+        // Windows 11 volume indicator (measured on screen at 100% scale)
         const int OsdWidth = 192, OsdHeight = 48, OsdBottomMargin = 14, Gap = 8;
-        const int OsdDurationMs = 2000;   // son ses tusundan sonra ekranda kalma suresi
-        // Kutu yerlesimi
+        const int OsdDurationMs = 2000;   // how long it stays on screen after the last volume key
+        // Flyout layout
         const int Pad = 8, Thumb = 32, BtnSize = 32, TextGap = 10, Radius = 8;
         const int MinText = 60, MaxText = 200;
 
-        // Renkler (arka plan Windows'un akrilik malzemesi)
+        // Colors (the background is the Windows acrylic material)
         readonly Color textMain = Color.FromArgb(255, 255, 255, 255);
-        readonly Color textSub = Color.FromArgb(140, 255, 255, 255); // FluentFlyout: sanatci %50 opaklik (akrilikte biraz daha okunur)
+        readonly Color textSub = Color.FromArgb(140, 255, 255, 255); // artist at ~55% opacity (FluentFlyout uses 50%; slightly higher reads better on acrylic)
         readonly Color textDim = Color.FromArgb(255, 160, 160, 160);
         readonly Color disabled = Color.FromArgb(110, 255, 255, 255);
         readonly Color hoverFill = Color.FromArgb(28, 255, 255, 255);
 
-        readonly float s;   // DPI olcegi
-        int W;              // genislik yaziya gore degisir
+        readonly float s;   // DPI scale
+        int W;              // width follows the text
         readonly int H;
-        // FluentFlyout ile ayni: Segoe UI Variable, 14 px, Medium
+        // Same as FluentFlyout: Segoe UI Variable, 14 px, Medium
         const int TextSize = 14;
         readonly Wpf.Typeface faceText, faceIcon;
         readonly Rectangle[] btn = new Rectangle[3];
         int hover = -1;
 
-        // Medya durumu
+        // Media state
         GlobalSystemMediaTransportControlsSessionManager mgr;
         GlobalSystemMediaTransportControlsSession session;
         string title = "", artist = "", lastKey = "";
@@ -81,12 +81,12 @@ namespace MiniFlyout
         bool playing, canPrev, canNext, canPlay;
         int mediaVersion;
 
-        // Altyapi
+        // Plumbing
         readonly System.Windows.Forms.Timer hideTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer debounce = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer osdTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer();
-        int osdUntil;       // Environment.TickCount; ses gostergesi bu ana kadar acik
+        int osdUntil;       // Environment.TickCount; the volume indicator is visible until this moment
         int targetY;
         readonly NotifyIcon tray = new NotifyIcon();
         readonly Native.LowLevelKeyboardProc hookProc;
@@ -101,7 +101,7 @@ namespace MiniFlyout
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             TopMost = true;
-            Text = WindowTitle; // gorunmez; ikinci ornek bu pencereyi bulmak icin kullanir
+            Text = WindowTitle; // never shown; a second instance uses it to find this window
 
             using (var g = CreateGraphics()) s = g.DpiX / 96f;
             H = S(OsdHeight);
@@ -124,7 +124,7 @@ namespace MiniFlyout
 
             SetupTray(iconFamily);
 
-            var h = Handle; // pencereyi gostermeden olustur (BeginInvoke icin gerekli)
+            var h = Handle; // create the window without showing it (needed for BeginInvoke)
             EnableBlur();
             UpdateLayout();
 
@@ -153,7 +153,7 @@ namespace MiniFlyout
             return (int)Math.Ceiling(MakeText(text, faceText, S(TextSize)).WidthIncludingTrailingWhitespace);
         }
 
-        // Kutuyu yazinin uzunluguna gore boyutlandir, sag tarafta bos alan kalmasin
+        // Size the flyout to the text so there is no empty space on the right
         void UpdateLayout()
         {
             int tw = Math.Max(MeasureW(ShownTitle()), MeasureW(artist));
@@ -169,7 +169,7 @@ namespace MiniFlyout
             }
         }
 
-        // ---------- Pencere ayarlari ----------
+        // ---------- Window setup ----------
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -183,7 +183,7 @@ namespace MiniFlyout
             }
         }
 
-        // Windows 11'in kendi akrilik malzemesi (ses gostergesiyle ayni), koyu tema, yuvarlak koseler
+        // Windows 11's own acrylic material (same as the volume indicator), dark theme, rounded corners
         void EnableBlur()
         {
             int v = 1; Native.DwmSetWindowAttribute(Handle, 20 /*USE_IMMERSIVE_DARK_MODE*/, ref v, 4);
@@ -195,7 +195,7 @@ namespace MiniFlyout
 
         protected override void OnPaintBackground(PaintEventArgs e) { }
 
-        // Icerik saydam arka planli 32 bit bitmap'e cizilip pencereye kopyalanir; saydam yerlerde akrilik gorunur
+        // Content is drawn into a 32-bit bitmap with a transparent background and copied to the window; acrylic shows through transparent pixels
         protected override void OnPaint(PaintEventArgs e)
         {
             if (W <= 0) return;
@@ -212,13 +212,13 @@ namespace MiniFlyout
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == 0x21 /*WM_MOUSEACTIVATE*/) { m.Result = (IntPtr)3 /*MA_NOACTIVATE*/; return; }
-            // Odak almasak da akrilik "aktif pencere" gibi cizilsin (pasifte duz renge donuyor)
+            // Draw the acrylic as an active window even though we never take focus (inactive windows fall back to a solid color)
             if (m.Msg == 0x86 /*WM_NCACTIVATE*/) { m.WParam = (IntPtr)1; base.WndProc(ref m); return; }
             if (m.Msg == WM_SHOWFLYOUT) { ShowFlyout(true); return; }
             base.WndProc(ref m);
         }
 
-        // ---------- Tepsi ----------
+        // ---------- Tray ----------
 
         void SetupTray(string iconFamily)
         {
@@ -308,22 +308,22 @@ namespace MiniFlyout
             Application.Exit();
         }
 
-        // ---------- Klavye kancasi ----------
+        // ---------- Keyboard hook ----------
 
         IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
             if (nCode >= 0 && (wParam == (IntPtr)0x100 || wParam == (IntPtr)0x104)) // KEYDOWN / SYSKEYDOWN
             {
                 int vk = Marshal.ReadInt32(lParam);
-                if (vk >= 0xAD && vk <= 0xAF) BeginInvoke(new Action(OnVolumeKey));      // ses kis/ac/sessiz
-                else if (vk >= 0xB0 && vk <= 0xB3) BeginInvoke(new Action(OnMediaKey));  // sonraki/onceki/durdur/oynat
+                if (vk >= 0xAD && vk <= 0xAF) BeginInvoke(new Action(OnVolumeKey));      // volume down/up/mute
+                else if (vk >= 0xB0 && vk <= 0xB3) BeginInvoke(new Action(OnMediaKey));  // next/previous/stop/play-pause
             }
             return Native.CallNextHookEx(hook, nCode, wParam, lParam);
         }
 
         void OnVolumeKey()
         {
-            // Windows ses gostergesi acildi: kutu onun ustune cikar, gosterge kapaninca yerine kayar
+            // The Windows volume indicator just appeared: show above it, then slide into its place when it disappears
             osdUntil = Environment.TickCount + OsdDurationMs;
             osdTimer.Stop();
             osdTimer.Interval = OsdDurationMs + 50;
@@ -341,7 +341,7 @@ namespace MiniFlyout
             return unchecked(Environment.TickCount - osdUntil) < 0;
         }
 
-        // ---------- Medya oturumu ----------
+        // ---------- Media session ----------
 
         async void InitMediaAsync()
         {
@@ -480,7 +480,7 @@ namespace MiniFlyout
                 using (var ms = new MemoryStream(buf))
                 using (var src = Image.FromStream(ms))
                 {
-                    // Ortadan kare kirp ve kucult - bellekte sadece kucuk kopya kalir
+                    // Center-crop to a square and downscale; only the small copy stays in memory
                     int side = Math.Min(src.Width, src.Height);
                     var srcRect = new Rectangle((src.Width - side) / 2, (src.Height - side) / 2, side, side);
                     var dst = new Bitmap(size, size, PixelFormat.Format32bppArgb);
@@ -495,7 +495,7 @@ namespace MiniFlyout
             }
         }
 
-        // ---------- Goster / gizle / konum ----------
+        // ---------- Show / hide / position ----------
 
         void ShowFlyout(bool force = false)
         {
@@ -510,7 +510,7 @@ namespace MiniFlyout
             hideTimer.Start();
         }
 
-        // Ses gostergesi aciksa tam ustunde, degilse onun yerinde; yatayda ortali
+        // Right above the volume indicator while it is visible, otherwise in its place; centered horizontally
         void PlaceWindow(bool animate)
         {
             var wa = Screen.PrimaryScreen.WorkingArea;
@@ -538,7 +538,7 @@ namespace MiniFlyout
 
         void OnHideTick()
         {
-            if (Bounds.Contains(Cursor.Position)) return; // fare ustundeyken acik kalsin
+            if (Bounds.Contains(Cursor.Position)) return; // stay open while the mouse is over it
             HideFlyout();
         }
 
@@ -548,13 +548,13 @@ namespace MiniFlyout
             animTimer.Stop();
             hover = -1;
             Hide();
-            // Gizliyken bellek ayak izini kucult
+            // Trim the memory footprint while hidden
             GC.Collect();
             GC.WaitForPendingFinalizers();
             Native.SetProcessWorkingSetSize(Native.GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1));
         }
 
-        // ---------- Fare ----------
+        // ---------- Mouse ----------
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
@@ -586,7 +586,7 @@ namespace MiniFlyout
             catch { }
         }
 
-        // ---------- Cizim (piksel bazinda saydam katmanli pencere) ----------
+        // ---------- Drawing ----------
 
         static GraphicsPath RoundRect(RectangleF r, float rad)
         {
@@ -605,7 +605,7 @@ namespace MiniFlyout
             if (IsHandleCreated) Invalidate();
         }
 
-        // Yazi/ikon ogesi: WPF (DirectWrite) ile beyaz cizilir, alfa kanali maske olarak renklendirilip karistirilir
+        // Text/icon item: drawn in white with WPF (DirectWrite); its alpha channel is used as a mask, tinted and blended in
         struct TextItem
         {
             public string Text; public Wpf.Typeface Face; public double Size; public Rectangle Rect; public Color Color; public bool Center;
@@ -613,10 +613,10 @@ namespace MiniFlyout
             { Text = t; Face = f; Size = sz; Rect = r; Color = c; Center = center; }
         }
 
-        // Sekiller (kapak, hover zemini) GDI+ ile
+        // Shapes (album art, hover background) with GDI+
         void DrawShapes(Graphics g)
         {
-            // Arka plan tamamen saydam: Windows'un akrilik malzemesi ve kenarligi gorunur
+            // Fully transparent background: the Windows acrylic material and border show through
             g.Clear(Color.Transparent);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -684,12 +684,12 @@ namespace MiniFlyout
                 System.Windows.FlowDirection.LeftToRight, face, size, Wpf.Brushes.White, 1.0);
         }
 
-        // Yazilari FluentFlyout gibi WPF/DirectWrite ile (Ideal mod, harf sekilleri bozulmadan) beyaz olarak
-        // saydam bir tampona cizer; alfa kanali maske olarak kullanilip renkli sekilde bitmap'e karistirilir.
+        // Draws the text in white into a transparent buffer with WPF/DirectWrite like FluentFlyout (Ideal mode,
+        // glyph shapes kept intact); the alpha channel is then used as a mask to blend the colored text into the bitmap.
         void DrawTexts(Bitmap bmp)
         {
             var items = BuildTextItems();
-            // FormattedText varsayilan olarak Ideal modda; saydam tamponda gri tonlu yumusatma kullanilir
+            // FormattedText defaults to Ideal mode; a transparent buffer gets grayscale antialiasing
             var dv = new Wpf.DrawingVisual();
             using (var dc = dv.RenderOpen())
             {
@@ -700,7 +700,7 @@ namespace MiniFlyout
                     ft.Trimming = System.Windows.TextTrimming.CharacterEllipsis;
                     if (!it.Center) ft.MaxTextWidth = Math.Max(1, it.Rect.Width);
                     double px = it.Center ? it.Rect.X + (it.Rect.Width - ft.WidthIncludingTrailingWhitespace) / 2 : it.Rect.X;
-                    // Taban cizgisini tam piksele oturt: dikeyde net kalsin
+                    // Snap the baseline to a whole pixel so the text stays sharp vertically
                     double top = it.Rect.Y + (it.Rect.Height - ft.Height) / 2;
                     double baseline = Math.Round(top + ft.Baseline);
                     if (it.Center) px = Math.Round(px);
@@ -732,7 +732,7 @@ namespace MiniFlyout
                     {
                         for (int x = r.Left; x < r.Right; x++)
                         {
-                            int cov = m[y * mStride + x * 4 + 3]; // beyaz yazinin alfasi = kaplama orani
+                            int cov = m[y * mStride + x * 4 + 3]; // alpha of the white text = coverage
                             if (cov == 0) continue;
                             float c = cov / 255f * ia;
                             int bi = y * bd.Stride + x * 4;
@@ -752,8 +752,8 @@ namespace MiniFlyout
         }
     }
 
-    // System32'deki parcali .winmd dosyalari .NET'in hazir WinRT awaiter'iyla eslesmiyor;
-    // IAsyncOperation icin kucuk bir kendi awaiter'imiz.
+    // The split .winmd files in System32 don't match .NET's built-in WinRT awaiter,
+    // so here is a small awaiter of our own for IAsyncOperation.
     static class WinRtAsync
     {
         public static Task<T> AsTaskLite<T>(this Windows.Foundation.IAsyncOperation<T> op)
@@ -802,7 +802,7 @@ namespace MiniFlyout
         [DllImport("gdi32.dll")] public static extern int SetBkMode(IntPtr hdc, int mode);
         [DllImport("gdi32.dll")] public static extern uint SetTextColor(IntPtr hdc, uint color);
 
-        // Gri tonlu yumusatmali GDI fontu (ANTIALIASED_QUALITY); px = piksel cinsinden em yuksekligi
+        // GDI font with grayscale antialiasing (ANTIALIASED_QUALITY); px = em height in pixels
         public static IntPtr MakeFont(string face, int px, int weight)
         {
             return CreateFont(-px, 0, 0, 0, weight, 0, 0, 0, 1 /*DEFAULT_CHARSET*/, 0, 0, 4 /*ANTIALIASED_QUALITY*/, 0, face);
@@ -843,7 +843,7 @@ namespace MiniFlyout
         [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);
         [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr hdc, int x, int y, int cx, int cy, IntPtr hdcSrc, int x1, int y1, int rop);
 
-        // 32 bit ARGB bitmap'i alfa kanaliyla birlikte pencereye kopyalar; DWM saydam yerlerde akrilik gosterir
+        // Copies a 32-bit ARGB bitmap to the window including its alpha channel; DWM shows acrylic where it is transparent
         public static void BlitBitmap(IntPtr hdc, Bitmap bmp)
         {
             IntPtr memDc = CreateCompatibleDC(hdc);
