@@ -6,7 +6,11 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -56,6 +60,11 @@ namespace MiniFlyout
         // Flyout layout
         const int Pad = 8, Thumb = 32, BtnSize = 32, TextGap = 10, Radius = 8;
         const int MinText = 60, MaxText = 200;
+        const int BtnCount = 4;           // previous, play/pause, next, lyrics toggle
+        const int LyricRowH = 30;         // lyrics row under the controls
+        const int LyricSize = 13;
+        const int HideMs = 3000, HideMsLyrics = 10000;
+        const int LyricAnimMs = 220;
 
         // Colors (the background is the Windows acrylic material)
         readonly Color textMain = Color.FromArgb(255, 255, 255, 255);
@@ -66,17 +75,35 @@ namespace MiniFlyout
 
         readonly float s;   // DPI scale
         int W;              // width follows the text
-        readonly int H;
+        int H;              // controls row, plus the lyrics row when it is shown
+        readonly int RowH;  // height of the controls row (same as the volume indicator)
         // Same as FluentFlyout: Segoe UI Variable, 14 px, Medium
         const int TextSize = 14;
         readonly Wpf.Typeface faceText, faceIcon;
-        readonly Rectangle[] btn = new Rectangle[3];
+        readonly Rectangle[] btn = new Rectangle[BtnCount];
         int hover = -1;
+
+        // Lyrics state
+        bool showLyrics;
+        bool lyricsStayOpen;               // with lyrics on: stay open instead of hiding after 10 s
+        MenuItem miHide10, miStayOpen;
+        List<Lrclib.Line> lyrics;          // synced lines of the current track, or null
+        string lyricsStatus;               // shown instead of a line: loading / not found / instrumental
+        string lyricsKey = "";
+        int lyricsVersion;
+        int curLine = -1;
+        string lineText = "", prevLineText = "";
+        int lineAnimStart;
+        readonly Dictionary<string, Lrclib.Result> lyricsCache = new Dictionary<string, Lrclib.Result>();
+        readonly System.Windows.Forms.Timer lyricTimer = new System.Windows.Forms.Timer();
+        double tlPosition;                 // last timeline position reported by the player (seconds)
+        DateTimeOffset tlUpdated;          // when the player reported it
+        MenuItem miLyrics;
 
         // Media state
         GlobalSystemMediaTransportControlsSessionManager mgr;
         GlobalSystemMediaTransportControlsSession session;
-        string title = "", artist = "", lastKey = "";
+        string title = "", artist = "", album = "", lastKey = "";
         Bitmap thumb;
         bool playing, canPrev, canNext, canPlay;
         int mediaVersion;
@@ -104,7 +131,8 @@ namespace MiniFlyout
             Text = WindowTitle; // never shown; a second instance uses it to find this window
 
             using (var g = CreateGraphics()) s = g.DpiX / 96f;
-            H = S(OsdHeight);
+            RowH = S(OsdHeight);
+            H = RowH;
 
             string iconFamily = FontExists("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
             faceText = new Wpf.Typeface(new Wpf.FontFamily("Segoe UI Variable, Segoe UI"), System.Windows.FontStyles.Normal,
@@ -113,8 +141,12 @@ namespace MiniFlyout
                 System.Windows.FontWeights.Normal, System.Windows.FontStretches.Normal);
 
             showOnTrackChange = ReadSetting("ShowOnTrackChange", 1) != 0;
+            showLyrics = ReadSetting("ShowLyrics", 0) != 0;
+            lyricsStayOpen = ReadSetting("LyricsStayOpen", 0) != 0;
 
-            hideTimer.Interval = 3000;
+            hideTimer.Interval = HideMs;
+            lyricTimer.Interval = 100;
+            lyricTimer.Tick += delegate { LyricTick(); };
             hideTimer.Tick += delegate { OnHideTick(); };
             debounce.Interval = 200;
             debounce.Tick += delegate { debounce.Stop(); RefreshMedia(true); };
@@ -153,21 +185,29 @@ namespace MiniFlyout
             return (int)Math.Ceiling(MakeText(text, faceText, S(TextSize)).WidthIncludingTrailingWhitespace);
         }
 
-        // Size the flyout to the text so there is no empty space on the right
+        bool LyricsRowVisible() { return showLyrics && session != null; }
+
+        // Size the flyout to the text so there is no empty space on the right.
+        // With lyrics on, the text area uses its full width so the box doesn't jump with every line.
         void UpdateLayout()
         {
-            int tw = Math.Max(MeasureW(ShownTitle()), MeasureW(artist));
+            bool lyr = LyricsRowVisible();
+            int tw = lyr ? S(MaxText) : Math.Max(MeasureW(ShownTitle()), MeasureW(artist));
             tw = Math.Max(S(MinText), Math.Min(S(MaxText), tw));
             int textX = S(Pad + Thumb + TextGap);
             int btnX = textX + tw + S(6);
-            int newW = btnX + 3 * S(BtnSize) + S(Pad);
-            for (int i = 0; i < 3; i++) btn[i] = new Rectangle(btnX + i * S(BtnSize), (H - S(BtnSize)) / 2, S(BtnSize), S(BtnSize));
-            if (newW != W || Height != H)
+            int newW = btnX + BtnCount * S(BtnSize) + S(Pad);
+            int newH = RowH + (lyr ? S(LyricRowH) : 0);
+            for (int i = 0; i < BtnCount; i++) btn[i] = new Rectangle(btnX + i * S(BtnSize), (RowH - S(BtnSize)) / 2, S(BtnSize), S(BtnSize));
+            if (newW != W || newH != H || Height != H)
             {
                 W = newW;
+                H = newH;
                 Size = new Size(W, H);
             }
         }
+
+        Rectangle LyricRect() { return new Rectangle(S(Pad), RowH - S(2), W - 2 * S(Pad), S(LyricRowH)); }
 
         // ---------- Window setup ----------
 
@@ -233,9 +273,18 @@ namespace MiniFlyout
             miTrack.Checked = showOnTrackChange;
             miStartup = new MenuItem("Start with Windows", delegate { ToggleStartup(); });
             miStartup.Checked = IsStartupEnabled();
+            miLyrics = new MenuItem("Show lyrics", delegate { ToggleLyrics(); });
+            miLyrics.Checked = showLyrics;
+            miHide10 = new MenuItem("Hide after 10 seconds", delegate { SetLyricsStayOpen(false); }) { RadioCheck = true };
+            miStayOpen = new MenuItem("Stay open", delegate { SetLyricsStayOpen(true); }) { RadioCheck = true };
+            miHide10.Checked = !lyricsStayOpen;
+            miStayOpen.Checked = lyricsStayOpen;
+            var miLyricsMode = new MenuItem("When lyrics are on", new[] { miHide10, miStayOpen });
             tray.ContextMenu = new ContextMenu(new[]
             {
                 new MenuItem("Show", delegate { ShowFlyout(true); }),
+                miLyrics,
+                miLyricsMode,
                 miTrack,
                 miStartup,
                 new MenuItem("-"),
@@ -255,15 +304,21 @@ namespace MiniFlyout
                     if (k != null) light = Convert.ToInt32(k.GetValue("SystemUsesLightTheme", 0)) == 1;
             }
             catch { }
+            // The music note glyph as an outline path, filled and stroked so it reads boldly at 16 px
             using (var b = new Bitmap(sz, sz))
             {
+                var color = light ? Color.Black : Color.White;
                 using (var g = Graphics.FromImage(b))
-                using (var f = new Font(iconFamily, sz * 0.8f, GraphicsUnit.Pixel))
-                using (var br = new SolidBrush(light ? Color.Black : Color.White))
+                using (var fam = new FontFamily(iconFamily))
+                using (var path = new GraphicsPath())
+                using (var br = new SolidBrush(color))
+                using (var pen = new Pen(color, sz / 16f) { LineJoin = LineJoin.Round })
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                    g.DrawString(((char)0xE8D6).ToString(), f, br, new RectangleF(0, 0, sz, sz), sf);
+                    path.AddString(((char)0xE8D6).ToString(), fam, 0, sz * 0.85f, new RectangleF(0, 0, sz, sz), sf);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.FillPath(br, path);
+                    g.DrawPath(pen, path);
                 }
                 return Icon.FromHandle(b.GetHicon());
             }
@@ -378,6 +433,30 @@ namespace MiniFlyout
             Post(RefreshPlayback);
         }
 
+        // The player reports its position every few seconds (Spotify: ~4.5 s) and on play/pause/seek.
+        // It is read on demand while the lyrics row is on screen instead of subscribing to
+        // TimelinePropertiesChanged, which would wake the app every few seconds even while hidden.
+        void RefreshTimeline()
+        {
+            var sess = session;
+            if (sess == null) return;
+            try
+            {
+                var tl = sess.GetTimelineProperties();
+                tlPosition = tl.Position.TotalSeconds;
+                tlUpdated = tl.LastUpdatedTime;
+            }
+            catch { }
+        }
+
+        // Current position: last reported position plus the time since, while playing
+        double PositionNow()
+        {
+            double pos = tlPosition;
+            if (playing && tlUpdated.Year > 2000) pos += (DateTimeOffset.UtcNow - tlUpdated).TotalSeconds;
+            return pos;
+        }
+
         void AttachSession()
         {
             GlobalSystemMediaTransportControlsSession ns = null;
@@ -397,8 +476,9 @@ namespace MiniFlyout
             if (session == null)
             {
                 mediaVersion++;
-                title = artist = lastKey = "";
+                title = artist = album = lastKey = "";
                 SetThumb(null);
+                ClearLyrics();
                 if (Visible) HideFlyout();
                 return;
             }
@@ -423,6 +503,7 @@ namespace MiniFlyout
                 canPlay = c.IsPlayPauseToggleEnabled || c.IsPlayEnabled || c.IsPauseEnabled;
             }
             catch { }
+            if (Visible && LyricsRowVisible()) RefreshTimeline();
             if (Visible) Redraw();
         }
 
@@ -458,6 +539,8 @@ namespace MiniFlyout
             lastKey = key;
             title = t;
             artist = a;
+            album = p.AlbumTitle ?? "";
+            if (showLyrics) LoadLyricsAsync();
             if (Visible) { UpdateLayout(); PlaceWindow(false); Redraw(); }
             if (fromEvent && changed && showOnTrackChange && t.Length > 0) ShowFlyout();
         }
@@ -506,17 +589,36 @@ namespace MiniFlyout
             if (!Visible) Show();
             Native.SendMessage(Handle, 0x86 /*WM_NCACTIVATE*/, (IntPtr)1, IntPtr.Zero);
             Native.SetWindowPos(Handle, (IntPtr)(-1) /*HWND_TOPMOST*/, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040);
+            RestartHideTimer();
+            if (LyricsRowVisible()) { RefreshTimeline(); UpdateLyricLine(false); lyricTimer.Start(); }
+        }
+
+        // Lyrics off: 3 s. Lyrics on: 10 s, or no auto-hide at all with "Stay open".
+        void RestartHideTimer()
+        {
             hideTimer.Stop();
+            if (LyricsRowVisible() && lyricsStayOpen) return;
+            hideTimer.Interval = LyricsRowVisible() ? HideMsLyrics : HideMs;
             hideTimer.Start();
         }
 
-        // Right above the volume indicator while it is visible, otherwise in its place; centered horizontally
+        void SetLyricsStayOpen(bool stay)
+        {
+            lyricsStayOpen = stay;
+            miHide10.Checked = !stay;
+            miStayOpen.Checked = stay;
+            WriteSetting("LyricsStayOpen", stay ? 1 : 0);
+            if (Visible) RestartHideTimer();
+        }
+
+        // Right above the volume indicator while it is visible, otherwise in its place; centered horizontally.
+        // Bottom-aligned, so the box grows upwards when the lyrics row is shown.
         void PlaceWindow(bool animate)
         {
             var wa = Screen.PrimaryScreen.WorkingArea;
-            int osdTop = wa.Bottom - S(OsdBottomMargin) - S(OsdHeight);
+            int bottom = wa.Bottom - S(OsdBottomMargin);
             int x = wa.Left + (wa.Width - W) / 2;
-            targetY = OsdVisible() ? osdTop - S(Gap) - H : osdTop;
+            targetY = OsdVisible() ? bottom - S(OsdHeight) - S(Gap) - H : bottom - H;
 
             if ((animate && Visible) || animTimer.Enabled)
             {
@@ -546,6 +648,7 @@ namespace MiniFlyout
         {
             hideTimer.Stop();
             animTimer.Stop();
+            lyricTimer.Stop();
             hover = -1;
             Hide();
             // Trim the memory footprint while hidden
@@ -554,20 +657,117 @@ namespace MiniFlyout
             Native.SetProcessWorkingSetSize(Native.GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1));
         }
 
+        // ---------- Lyrics ----------
+
+        void ToggleLyrics()
+        {
+            showLyrics = !showLyrics;
+            miLyrics.Checked = showLyrics;
+            WriteSetting("ShowLyrics", showLyrics ? 1 : 0);
+            if (showLyrics) LoadLyricsAsync(); else lyricTimer.Stop();
+            if (Visible)
+            {
+                UpdateLayout();
+                PlaceWindow(false);
+                if (LyricsRowVisible()) { RefreshTimeline(); UpdateLyricLine(false); lyricTimer.Start(); }
+                RestartHideTimer();
+                Redraw();
+            }
+        }
+
+        void ClearLyrics()
+        {
+            lyricsVersion++;
+            lyrics = null;
+            lyricsStatus = null;
+            lyricsKey = "";
+            curLine = -1;
+            lineText = prevLineText = "";
+        }
+
+        // Fetches lyrics for the current track from LRCLIB (once per track, cached)
+        async void LoadLyricsAsync()
+        {
+            if (!showLyrics || session == null || title.Length == 0) return;
+            string key = title + "\n" + artist;
+            if (key == lyricsKey) return;
+            ClearLyrics();
+            lyricsKey = key;
+            int ver = lyricsVersion;
+
+            Lrclib.Result r;
+            if (!lyricsCache.TryGetValue(key, out r))
+            {
+                lyricsStatus = "Loading lyrics...";
+                if (Visible) { UpdateLyricLine(false); Redraw(); }
+                double dur = 0;
+                try
+                {
+                    var tl = session.GetTimelineProperties();
+                    dur = (tl.EndTime - tl.StartTime).TotalSeconds;
+                }
+                catch { }
+                r = await Lrclib.FetchAsync(title, artist, album, dur);
+                if (ver != lyricsVersion) return;   // track changed meanwhile
+                if (lyricsCache.Count > 50) lyricsCache.Clear();
+                lyricsCache[key] = r;
+            }
+
+            lyrics = r.Lines;
+            lyricsStatus = r.Status;
+            curLine = -1;
+            if (Visible) { UpdateLyricLine(false); if (LyricsRowVisible()) lyricTimer.Start(); Redraw(); }
+        }
+
+        void LyricTick()
+        {
+            if (!Visible || !LyricsRowVisible()) { lyricTimer.Stop(); return; }
+            bool animating = unchecked(Environment.TickCount - lineAnimStart) < LyricAnimMs;
+            if (!animating) RefreshTimeline();   // also catches seeks
+            UpdateLyricLine(true);
+            if (animating) Redraw();
+            // Fast ticks only while a line change is animating
+            int want = unchecked(Environment.TickCount - lineAnimStart) < LyricAnimMs ? 15 : 100;
+            if (lyricTimer.Interval != want) lyricTimer.Interval = want;
+        }
+
+        // Picks the line for the current position; animates when it changes
+        void UpdateLyricLine(bool animate)
+        {
+            string text;
+            int idx = -1;
+            if (lyrics != null && lyrics.Count > 0)
+            {
+                double pos = PositionNow() + 0.15;   // tiny lead so the line appears as it is sung
+                for (int i = 0; i < lyrics.Count && lyrics[i].Time <= pos; i++) idx = i;
+                text = idx < 0 ? MusicNote : (lyrics[idx].Text.Length > 0 ? lyrics[idx].Text : MusicNote);
+            }
+            else text = lyricsStatus ?? "";
+
+            if (idx == curLine && text == lineText) return;
+            curLine = idx;
+            prevLineText = lineText;
+            lineText = text;
+            lineAnimStart = animate ? Environment.TickCount : Environment.TickCount - LyricAnimMs;
+            if (animate) { lyricTimer.Interval = 15; }
+            Redraw();
+        }
+
+        static readonly string MusicNote = ((char)0x266A).ToString();
+
         // ---------- Mouse ----------
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             int h = -1;
-            for (int i = 0; i < 3; i++) if (btn[i].Contains(e.Location)) h = i;
+            for (int i = 0; i < BtnCount; i++) if (btn[i].Contains(e.Location)) h = i;
             if (h != hover) { hover = h; Redraw(); }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             if (hover != -1) { hover = -1; Redraw(); }
-            hideTimer.Stop();
-            hideTimer.Start();
+            RestartHideTimer();
         }
 
         protected override async void OnMouseClick(MouseEventArgs e)
@@ -575,8 +775,8 @@ namespace MiniFlyout
             if (e.Button == MouseButtons.Right) { HideFlyout(); return; }
             var sess = session;
             if (sess == null || e.Button != MouseButtons.Left) return;
-            hideTimer.Stop();
-            hideTimer.Start();
+            if (btn[3].Contains(e.Location)) { ToggleLyrics(); return; }
+            RestartHideTimer();
             try
             {
                 if (btn[0].Contains(e.Location) && canPrev) await sess.TrySkipPreviousAsync();
@@ -609,8 +809,15 @@ namespace MiniFlyout
         struct TextItem
         {
             public string Text; public Wpf.Typeface Face; public double Size; public Rectangle Rect; public Color Color; public bool Center;
+            public Rectangle Clip;      // area the item may touch (defaults to Rect)
+            public double Opacity;      // baked into the mask (used for the lyrics crossfade)
+            public bool CenterText;     // centered text with ellipsis (lyrics)
+            public bool MaskOnly;       // drawn into the mask but blended by a separate item covering the same Clip
             public TextItem(string t, Wpf.Typeface f, double sz, Rectangle r, Color c, bool center)
-            { Text = t; Face = f; Size = sz; Rect = r; Color = c; Center = center; }
+            {
+                Text = t; Face = f; Size = sz; Rect = r; Color = c; Center = center;
+                Clip = r; Opacity = 1; CenterText = false; MaskOnly = false;
+            }
         }
 
         // Shapes (album art, hover background) with GDI+
@@ -640,19 +847,27 @@ namespace MiniFlyout
             }
 
             bool[] en = ButtonsEnabled();
-            for (int i = 0; i < 3; i++)
-                if (hover == i && en[i])
+            for (int i = 0; i < BtnCount; i++)
+            {
+                bool active = i == 3 && showLyrics;   // the lyrics toggle shows its "on" state
+                if ((hover == i || active) && en[i])
                     using (var path = RoundRect(btn[i], S(4)))
-                    using (var br = new SolidBrush(hoverFill))
+                    using (var br = new SolidBrush(hover == i && active ? Color.FromArgb(44, 255, 255, 255) : hoverFill))
                         g.FillPath(br, path);
+            }
+
+            // Thin separator above the lyrics row
+            if (LyricsRowVisible())
+                using (var pen = new Pen(Color.FromArgb(24, 255, 255, 255), 1))
+                    g.DrawLine(pen, S(Pad + 4), RowH - S(3), W - S(Pad + 4), RowH - S(3));
         }
 
-        Rectangle ThumbRect() { return new Rectangle(S(Pad), (H - S(Thumb)) / 2, S(Thumb), S(Thumb)); }
+        Rectangle ThumbRect() { return new Rectangle(S(Pad), (RowH - S(Thumb)) / 2, S(Thumb), S(Thumb)); }
 
         bool[] ButtonsEnabled()
         {
             bool has = session != null;
-            return new[] { has && canPrev, has && canPlay, has && canNext };
+            return new[] { has && canPrev, has && canPlay, has && canNext, has };
         }
 
         List<TextItem> BuildTextItems()
@@ -668,14 +883,45 @@ namespace MiniFlyout
             }
             else
             {
-                items.Add(new TextItem(ShownTitle(), faceText, S(TextSize), new Rectangle(x, 0, tw, H), textMain, false));
+                items.Add(new TextItem(ShownTitle(), faceText, S(TextSize), new Rectangle(x, 0, tw, RowH), textMain, false));
             }
 
-            string[] glyphs = { ((char)0xE892).ToString(), ((char)(playing ? 0xE769 : 0xE768)).ToString(), ((char)0xE893).ToString() };
+            string[] glyphs = { ((char)0xE892).ToString(), ((char)(playing ? 0xE769 : 0xE768)).ToString(), ((char)0xE893).ToString(),
+                                ((char)0xE90B).ToString() /* lyrics */ };
             bool[] en = ButtonsEnabled();
-            for (int i = 0; i < 3; i++)
-                items.Add(new TextItem(glyphs[i], faceIcon, S(14), btn[i], en[i] ? textMain : disabled, true));
+            for (int i = 0; i < BtnCount; i++)
+            {
+                Color c = !en[i] ? disabled : (i == 3 && !showLyrics ? textSub : textMain);
+                items.Add(new TextItem(glyphs[i], faceIcon, S(14), btn[i], c, true));
+            }
+
+            if (LyricsRowVisible()) AddLyricItems(items);
             return items;
+        }
+
+        // Current line slides up and fades in while the previous one slides up and fades out
+        void AddLyricItems(List<TextItem> items)
+        {
+            var clip = LyricRect();
+            double p = Math.Min(1.0, Math.Max(0.0, unchecked(Environment.TickCount - lineAnimStart) / (double)LyricAnimMs));
+            p = 1 - (1 - p) * (1 - p);   // ease out
+            int shift = S(10);
+
+            if (p < 1 && prevLineText.Length > 0)
+            {
+                var old = new TextItem(prevLineText, faceText, S(LyricSize), clip, textMain, false);
+                old.Rect.Offset(0, -(int)Math.Round(p * shift));
+                old.Clip = clip; old.Opacity = 1 - p; old.CenterText = true; old.MaskOnly = true;
+                items.Add(old);
+            }
+            var cur = new TextItem(lineText, faceText, S(LyricSize), clip, textMain, false);
+            cur.Rect.Offset(0, (int)Math.Round((1 - p) * shift));
+            cur.Clip = clip; cur.Opacity = p; cur.CenterText = true; cur.MaskOnly = true;
+            items.Add(cur);
+
+            // One blend pass for the whole row: status messages are dimmer than lyric lines
+            var blend = new TextItem(null, faceText, 0, clip, lyrics != null ? textMain : textSub, false);
+            items.Add(blend);
         }
 
         Wpf.FormattedText MakeText(string text, Wpf.Typeface face, double size)
@@ -695,16 +941,23 @@ namespace MiniFlyout
             {
                 foreach (var it in items)
                 {
+                    if (string.IsNullOrEmpty(it.Text) || it.Opacity <= 0) continue;
                     var ft = MakeText(it.Text, it.Face, it.Size);
+                    if (it.Opacity < 1)
+                        ft.SetForegroundBrush(new Wpf.SolidColorBrush(Wpf.Color.FromArgb((byte)Math.Round(it.Opacity * 255), 255, 255, 255)));
                     ft.MaxLineCount = 1;
                     ft.Trimming = System.Windows.TextTrimming.CharacterEllipsis;
                     if (!it.Center) ft.MaxTextWidth = Math.Max(1, it.Rect.Width);
+                    if (it.CenterText) ft.TextAlignment = System.Windows.TextAlignment.Center;
                     double px = it.Center ? it.Rect.X + (it.Rect.Width - ft.WidthIncludingTrailingWhitespace) / 2 : it.Rect.X;
                     // Snap the baseline to a whole pixel so the text stays sharp vertically
                     double top = it.Rect.Y + (it.Rect.Height - ft.Height) / 2;
                     double baseline = Math.Round(top + ft.Baseline);
                     if (it.Center) px = Math.Round(px);
+                    bool clip = it.Clip != it.Rect;
+                    if (clip) dc.PushClip(new Wpf.RectangleGeometry(new System.Windows.Rect(it.Clip.X, it.Clip.Y, it.Clip.Width, it.Clip.Height)));
                     dc.DrawText(ft, new System.Windows.Point(px, baseline - ft.Baseline));
+                    if (clip) dc.Pop();
                 }
             }
             var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(W, H, 96, 96, Wpf.PixelFormats.Pbgra32);
@@ -726,7 +979,8 @@ namespace MiniFlyout
 
                 foreach (var it in items)
                 {
-                    var r = Rectangle.Intersect(it.Rect, full);
+                    if (it.MaskOnly) continue;
+                    var r = Rectangle.Intersect(it.Clip, full);
                     float ia = it.Color.A / 255f;
                     for (int y = r.Top; y < r.Bottom; y++)
                     {
@@ -749,6 +1003,126 @@ namespace MiniFlyout
                 Marshal.Copy(b, 0, bd.Scan0, b.Length);
             }
             finally { bmp.UnlockBits(bd); }
+        }
+    }
+
+    // Synced lyrics from LRCLIB (https://lrclib.net), a free and open lyrics database. No API key needed.
+    // Only used while lyrics are switched on; the HTTP client is created on first use.
+    static class Lrclib
+    {
+        public sealed class Line { public double Time; public string Text; }
+        public sealed class Result { public List<Line> Lines; public string Status; }
+
+        const string UserAgent = "MiniFlyout v1.1.0 (https://github.com/deniz-ozkan/MiniFlyout)";
+        static HttpClient http;
+
+        static HttpClient Http()
+        {
+            if (http == null)
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+                http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
+            }
+            return http;
+        }
+
+        public static async Task<Result> FetchAsync(string title, string artist, string album, double duration)
+        {
+            try
+            {
+                // 1) Exact match by track signature (duration must be within ~2 s)
+                string url = "https://lrclib.net/api/get?track_name=" + Uri.EscapeDataString(title) +
+                             "&artist_name=" + Uri.EscapeDataString(artist);
+                if (album.Length > 0) url += "&album_name=" + Uri.EscapeDataString(album);
+                if (duration >= 1 && duration <= 3600) url += "&duration=" + (int)Math.Round(duration);
+                var rec = await GetJson(url) as Dictionary<string, object>;
+                var res = rec != null ? FromRecord(rec) : null;
+                if (res != null && res.Lines != null) return res;
+
+                // 2) Search, preferring a synced result with a close duration
+                string q = title;
+                int cut = q.IndexOf(" - ", StringComparison.Ordinal);   // "Song - Remastered 2011"
+                if (cut > 0) q = q.Substring(0, cut);
+                var arr = await GetJson("https://lrclib.net/api/search?track_name=" + Uri.EscapeDataString(q) +
+                                        "&artist_name=" + Uri.EscapeDataString(artist)) as object[];
+                Result best = res;
+                if (arr != null)
+                {
+                    double bestDiff = double.MaxValue;
+                    foreach (var o in arr)
+                    {
+                        var d = o as Dictionary<string, object>;
+                        if (d == null) continue;
+                        var r = FromRecord(d);
+                        if (r.Lines == null) { if (best == null) best = r; continue; }
+                        double diff = duration > 0 ? Math.Abs(ToDouble(Get(d, "duration")) - duration) : 0;
+                        if (diff < bestDiff) { bestDiff = diff; best = r; }
+                    }
+                }
+                return best ?? new Result { Status = "No lyrics found" };
+            }
+            catch
+            {
+                return new Result { Status = "Lyrics unavailable" };
+            }
+        }
+
+        static async Task<object> GetJson(string url)
+        {
+            using (var resp = await Http().GetAsync(url))
+            {
+                if (!resp.IsSuccessStatusCode) return null;   // 404 = not found
+                string body = await resp.Content.ReadAsStringAsync();
+                return new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 }.DeserializeObject(body);
+            }
+        }
+
+        static Result FromRecord(Dictionary<string, object> d)
+        {
+            if (Get(d, "instrumental") is bool && (bool)Get(d, "instrumental")) return new Result { Status = "Instrumental" };
+            var synced = Get(d, "syncedLyrics") as string;
+            if (!string.IsNullOrEmpty(synced))
+            {
+                var lines = ParseLrc(synced);
+                if (lines.Count > 0) return new Result { Lines = lines };
+            }
+            var plain = Get(d, "plainLyrics") as string;
+            return new Result { Status = string.IsNullOrEmpty(plain) ? "No lyrics found" : "No synced lyrics" };
+        }
+
+        static object Get(Dictionary<string, object> d, string k) { object v; return d.TryGetValue(k, out v) ? v : null; }
+
+        static double ToDouble(object o)
+        {
+            if (o == null) return 0;
+            try { return Convert.ToDouble(o, System.Globalization.CultureInfo.InvariantCulture); } catch { return 0; }
+        }
+
+        static readonly Regex Stamp = new Regex(@"\[(\d+):(\d+(?:[.:]\d+)?)\]");
+
+        // "[00:17.12] line" (a line may carry several stamps); metadata tags like [ar:...] are skipped
+        public static List<Line> ParseLrc(string lrc)
+        {
+            var list = new List<Line>();
+            foreach (var raw in lrc.Split('\n'))
+            {
+                string line = raw.TrimEnd('\r');
+                var times = new List<double>();
+                int pos = 0;
+                Match m;
+                while ((m = Stamp.Match(line, pos)).Success && m.Index == pos)
+                {
+                    double sec = double.Parse(m.Groups[2].Value.Replace(':', '.'), System.Globalization.CultureInfo.InvariantCulture);
+                    times.Add(int.Parse(m.Groups[1].Value) * 60 + sec);
+                    pos = m.Index + m.Length;
+                }
+                if (times.Count == 0) continue;
+                string text = line.Substring(pos).Trim();
+                foreach (var t in times) list.Add(new Line { Time = t, Text = text });
+            }
+            list.Sort((a, b) => a.Time.CompareTo(b.Time));
+            return list;
         }
     }
 

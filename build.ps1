@@ -10,6 +10,7 @@ function Find-Facade([string]$name) {
 
 $refs = @(
     "System.dll", "System.Drawing.dll", "System.Windows.Forms.dll", "System.Xaml.dll",
+    "System.Net.Http.dll", "System.Web.Extensions.dll",
     "$fw\WPF\PresentationCore.dll", "$fw\WPF\WindowsBase.dll",
     "$fw\System.Runtime.WindowsRuntime.dll",
     (Find-Facade "System.Runtime"),
@@ -20,7 +21,7 @@ $refs = @(
 
 Push-Location $PSScriptRoot
 try {
-    & "$fw\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu /out:MiniFlyout.exe @refs MiniFlyout.cs
+    & "$fw\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu /win32icon:MiniFlyout.ico /out:MiniFlyout.exe @refs MiniFlyout.cs
     if ($LASTEXITCODE -ne 0) { throw "Build failed" }
     "Built: $PSScriptRoot\MiniFlyout.exe"
 } finally { Pop-Location }
