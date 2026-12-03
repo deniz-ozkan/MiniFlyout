@@ -24,6 +24,7 @@ The exe is not code-signed, so Windows SmartScreen may warn on first run ("More 
 - Previous / Play-Pause / Next buttons
 - **Synced lyrics** (optional): the current line appears under the controls and follows the song
 - Shows on volume and media keys, and optionally when the track changes
+- Drag it anywhere with the left mouse button, lock it there, or reset it to its default spot
 - Same acrylic material, size and position as the Windows 11 volume indicator
 - Width follows the text, so there is no empty space
 - Never takes focus away from the window you are using
@@ -38,9 +39,18 @@ Turn lyrics on with the lyrics button in the flyout or **Show lyrics** in the tr
 
 Privacy: while lyrics are on, the title, artist, album and duration of each new track are sent to lrclib.net to look up its lyrics (one request per track, cached). With lyrics off the app makes no network requests at all.
 
+### Moving it
+
+By default the flyout sits next to the Windows volume indicator. To put it somewhere else, drag it with the left mouse button; it opens there from then on, on any monitor. A short click still works as a click, so the buttons are not affected.
+
+- **Lock position** (tray menu): dragging does nothing, so it can't be moved by accident
+- **Reset position** (tray menu): back to the default spot next to the volume indicator
+
+When moved, it no longer docks to the volume indicator.
+
 ### Tray menu
 
-Show · Show lyrics · When lyrics are on (Hide after 10 seconds / Stay open) · Show on track change · Start with Windows · Exit
+Show · Show lyrics · When lyrics are on (Hide after 10 seconds / Stay open) · Show on track change · Lock position · Reset position · Start with Windows · Exit
 
 ## Lightweight
 
@@ -81,4 +91,4 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Türkçe
 
-Windows 10'daki "şu an çalan" medya kontrollerini Windows 11'e geri getiren, ses göstergesinin hemen yanında duran küçük bir uygulama. Ses tuşuna basınca ses göstergesinin üstünde açılır, gösterge kaybolunca onun yerine kayar. İstersen kutunun altında çalan şarkının sözleri senkron şekilde akar. Sözler [LRCLIB](https://lrclib.net) üzerinden gelir. Sözler açıkken kutu 10 saniye açık kalır ya da hiç kapanmaz (tepsi menüsünden seçilir), kapalıyken eskisi gibi 3 saniyede kapanır. Tek bir exe, ek kurulum gerektirmez, gizliyken CPU kullanımı 0. Exe'yi [son sürümden](../../releases/latest) indirebilir ya da `build.ps1` ile kendin derleyebilirsin. Tam ekran (exclusive) oyunlarda açıldığında oyunu küçültebilir, oyunu çerçevesiz pencere modunda çalıştırmak bunu önler.
+Windows 10'daki "şu an çalan" medya kontrollerini Windows 11'e geri getiren, ses göstergesinin hemen yanında duran küçük bir uygulama. Ses tuşuna basınca ses göstergesinin üstünde açılır, gösterge kaybolunca onun yerine kayar. İstersen kutunun altında çalan şarkının sözleri senkron şekilde akar. Sözler [LRCLIB](https://lrclib.net) üzerinden gelir. Sözler açıkken kutu 10 saniye açık kalır ya da hiç kapanmaz (tepsi menüsünden seçilir), kapalıyken eskisi gibi 3 saniyede kapanır. Kutuyu farenin sol tuşuyla sürükleyip istediğin yere taşıyabilir, tepsi menüsünden konumunu kilitleyebilir ya da varsayılan yerine döndürebilirsin. Tek bir exe, ek kurulum gerektirmez, gizliyken CPU kullanımı 0. Exe'yi [son sürümden](../../releases/latest) indirebilir ya da `build.ps1` ile kendin derleyebilirsin. Tam ekran (exclusive) oyunlarda açıldığında oyunu küçültebilir, oyunu çerçevesiz pencere modunda çalıştırmak bunu önler.

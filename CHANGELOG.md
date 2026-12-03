@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- **Move the flyout** by dragging it with the left mouse button. The new spot is remembered (on any monitor) and kept inside the screen. A short click still counts as a click, so the buttons work as before.
+- Tray menu → **Lock position**: dragging is disabled so the flyout can't be moved by accident.
+- Tray menu → **Reset position**: back to the default spot next to the Windows volume indicator.
+
+### Changed
+- When moved to a custom spot, the flyout no longer docks to the volume indicator. It keeps its bottom-center point, so it still grows upwards and stays centered when the text or the lyrics row changes size.
+
 ## 1.1.0
 
 ### Added

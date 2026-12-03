@@ -121,6 +121,14 @@ namespace MiniFlyout
         bool showOnTrackChange;
         MenuItem miTrack, miStartup;
 
+        // Position: dragged with the left mouse button; the bottom-center of the box is kept,
+        // so it still grows upwards and stays centered when the text or the lyrics row changes size.
+        bool hasCustomPos, lockPos;
+        int customCenterX, customBottom;
+        bool mouseDown, dragging, dragged;
+        Point downCursor, downWindow;
+        MenuItem miLock, miResetPos;
+
         public FlyoutForm()
         {
             FormBorderStyle = FormBorderStyle.None;
@@ -143,6 +151,10 @@ namespace MiniFlyout
             showOnTrackChange = ReadSetting("ShowOnTrackChange", 1) != 0;
             showLyrics = ReadSetting("ShowLyrics", 0) != 0;
             lyricsStayOpen = ReadSetting("LyricsStayOpen", 0) != 0;
+            hasCustomPos = ReadSetting("CustomPosition", 0) != 0;
+            customCenterX = ReadSetting("PositionX", 0);
+            customBottom = ReadSetting("PositionY", 0);
+            lockPos = ReadSetting("LockPosition", 0) != 0;
 
             hideTimer.Interval = HideMs;
             lyricTimer.Interval = 100;
@@ -280,12 +292,20 @@ namespace MiniFlyout
             miHide10.Checked = !lyricsStayOpen;
             miStayOpen.Checked = lyricsStayOpen;
             var miLyricsMode = new MenuItem("When lyrics are on", new[] { miHide10, miStayOpen });
+            miLock = new MenuItem("Lock position", delegate { ToggleLock(); });
+            miLock.Checked = lockPos;
+            miResetPos = new MenuItem("Reset position", delegate { ResetPosition(); });
+            miResetPos.Enabled = hasCustomPos;
             tray.ContextMenu = new ContextMenu(new[]
             {
                 new MenuItem("Show", delegate { ShowFlyout(true); }),
                 miLyrics,
                 miLyricsMode,
                 miTrack,
+                new MenuItem("-"),
+                miLock,
+                miResetPos,
+                new MenuItem("-"),
                 miStartup,
                 new MenuItem("-"),
                 new MenuItem("Exit", delegate { ExitApp(); })
@@ -615,6 +635,18 @@ namespace MiniFlyout
         // Bottom-aligned, so the box grows upwards when the lyrics row is shown.
         void PlaceWindow(bool animate)
         {
+            if (dragging) return;   // the mouse is in charge
+            if (hasCustomPos)
+            {
+                // Where the user put it (no volume-indicator docking), kept inside the screen it is on
+                var scr = Screen.FromPoint(new Point(customCenterX, customBottom - 1)).WorkingArea;
+                int cx = Math.Max(scr.Left, Math.Min(scr.Right - W, customCenterX - W / 2));
+                int cy = Math.Max(scr.Top, Math.Min(scr.Bottom - H, customBottom - H));
+                animTimer.Stop();
+                Location = new Point(cx, cy);
+                return;
+            }
+
             var wa = Screen.PrimaryScreen.WorkingArea;
             int bottom = wa.Bottom - S(OsdBottomMargin);
             int x = wa.Left + (wa.Width - W) / 2;
@@ -755,10 +787,77 @@ namespace MiniFlyout
 
         static readonly string MusicNote = ((char)0x266A).ToString();
 
+        // ---------- Position: drag, lock, reset ----------
+
+        void ToggleLock()
+        {
+            lockPos = !lockPos;
+            miLock.Checked = lockPos;
+            WriteSetting("LockPosition", lockPos ? 1 : 0);
+        }
+
+        void ResetPosition()
+        {
+            hasCustomPos = false;
+            miResetPos.Enabled = false;
+            WriteSetting("CustomPosition", 0);
+            if (Visible) PlaceWindow(false);
+        }
+
+        void SaveCustomPosition()
+        {
+            hasCustomPos = true;
+            customCenterX = Left + W / 2;
+            customBottom = Top + H;
+            miResetPos.Enabled = true;
+            WriteSetting("PositionX", customCenterX);
+            WriteSetting("PositionY", customBottom);
+            WriteSetting("CustomPosition", 1);
+        }
+
         // ---------- Mouse ----------
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            mouseDown = true;
+            dragged = false;
+            downCursor = Cursor.Position;
+            downWindow = Location;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            mouseDown = false;
+            if (dragging)
+            {
+                dragging = false;
+                Capture = false;
+                Cursor = Cursors.Default;
+                SaveCustomPosition();
+                RestartHideTimer();
+            }
+        }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
+            // Left-button drag moves the box (unless locked); a small wobble still counts as a click
+            if (mouseDown && !lockPos)
+            {
+                var c = Cursor.Position;
+                int dx = c.X - downCursor.X, dy = c.Y - downCursor.Y;
+                if (!dragging && (Math.Abs(dx) > SystemInformation.DragSize.Width / 2 || Math.Abs(dy) > SystemInformation.DragSize.Height / 2))
+                {
+                    dragging = dragged = true;
+                    animTimer.Stop();
+                    Capture = true;
+                    Cursor = Cursors.SizeAll;
+                    if (hover != -1) { hover = -1; Redraw(); }
+                }
+                if (dragging) { Location = new Point(downWindow.X + dx, downWindow.Y + dy); return; }
+            }
+
             int h = -1;
             for (int i = 0; i < BtnCount; i++) if (btn[i].Contains(e.Location)) h = i;
             if (h != hover) { hover = h; Redraw(); }
@@ -766,12 +865,14 @@ namespace MiniFlyout
 
         protected override void OnMouseLeave(EventArgs e)
         {
+            if (dragging) return;
             if (hover != -1) { hover = -1; Redraw(); }
             RestartHideTimer();
         }
 
         protected override async void OnMouseClick(MouseEventArgs e)
         {
+            if (dragged) { dragged = false; return; }   // the press was a drag, not a click
             if (e.Button == MouseButtons.Right) { HideFlyout(); return; }
             var sess = session;
             if (sess == null || e.Button != MouseButtons.Left) return;
@@ -1013,7 +1114,7 @@ namespace MiniFlyout
         public sealed class Line { public double Time; public string Text; }
         public sealed class Result { public List<Line> Lines; public string Status; }
 
-        const string UserAgent = "MiniFlyout v1.1.0 (https://github.com/deniz-ozkan/MiniFlyout)";
+        const string UserAgent = "MiniFlyout v1.2.0 (https://github.com/deniz-ozkan/MiniFlyout)";
         static HttpClient http;
 
         static HttpClient Http()
